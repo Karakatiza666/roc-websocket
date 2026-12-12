@@ -83,6 +83,31 @@ open! = |chunks| match Client.open!(fake_ops, { chunks, written: [] }, { url: "w
 	Err(e) => crash "open failed: ${Str.inspect(e)}"
 }
 
+## A `dial!` that gives a fake link with the handshake answer, only for the
+## endpoint of `wss://example.com/chat` with `AddPem([1])`.
+dial_tls! : Client.Endpoint => Try(Fake, Client.Error([]))
+dial_tls! = |endpoint|
+	if endpoint == { host: "example.com", port: 443, tls: Tls({ trust: AddPem([1]) }) } {
+		Ok({ chunks: [Data(response(""))], written: [] })
+	} else {
+		Err(Unsupported("an unexpected endpoint: ${Str.inspect(endpoint)}"))
+	}
+
+## A `dial!` of an adapter with no TLS: plain only.
+dial_plain_only! : Client.Endpoint => Try(Fake, Client.Error([]))
+dial_plain_only! = |endpoint| match endpoint.tls {
+	Plain => Ok({ chunks: [Data(response(""))], written: [] })
+	Tls(_) => Err(Unsupported("wss:// needs TLS, which this platform does not have"))
+}
+
+## A `dial!` whose TLS handshake fails.
+dial_untrusted! : Client.Endpoint => Try(Fake, Client.Error([]))
+dial_untrusted! = |endpoint| Err(TlsFailed({ host: endpoint.host, reason: UnknownIssuer, detail: "invalid peer certificate: UnknownIssuer" }))
+
+## A `dial!` that must not be called.
+dial_never! : Client.Endpoint => Try(Fake, Client.Error([]))
+dial_never! = |endpoint| crash "dial! called for ${Str.inspect(endpoint)}"
+
 ## Whether a result is `Err(Closing)`.
 is_closing : Try(x, Client.Error([])) -> Bool
 is_closing = |result| match result {
@@ -267,5 +292,43 @@ main! = |_args| {
 	check!("without the deadline, Pings are progress and poll! does not time out", closed_with(pinger.poll!()) == Ok(Ws.dropped))
 	(_, raw) = ok(open!([Data(response("")), Data(server(Frame.pong([5])))]).receive_frame!())
 	check!("receive_frame! gives a Pong", raw == Frame.pong([5]))
+
+	# connect!: the URL and `tls` become the endpoint that dial! opens, then
+	# the handshake runs over the link dial! gave.
+	tls_opened = ok(Client.connect!(fake_ops, dial_tls!, { url: "wss://example.com/chat", tls: { trust: AddPem([1]) } }))
+	tls_head = Str.from_utf8(tls_opened.conn.link().written.first() ?? []) ?? ""
+	check!("connect! dials the wss:// endpoint with its trust", tls_head.starts_with("GET /chat HTTP/1.1\r\nHost: example.com\r\n"))
+	(_, tls_message) = ok(tls_opened.conn.map_link(|f| { ..f, chunks: [Data(server(Frame.text("over tls")))] }).receive!())
+	check!("the connection runs over the dialed link", tls_message == Text("over tls"))
+	plain = ok(Client.connect!(fake_ops, dial_plain_only!, { url: "ws://example.com:8080/" }))
+	check!("connect! dials a ws:// endpoint plain", (Str.from_utf8(plain.conn.link().written.first() ?? []) ?? "").starts_with("GET / HTTP/1.1\r\nHost: example.com:8080\r\n"))
+	check!(
+		"dial!'s Unsupported comes back as it is",
+		match Client.connect!(fake_ops, dial_plain_only!, { url: "wss://example.com/" }) {
+			Err(Unsupported(_)) => Bool.True
+			_ => Bool.False
+		},
+	)
+	check!(
+		"dial!'s TlsFailed comes back as it is",
+		match Client.connect!(fake_ops, dial_untrusted!, { url: "wss://example.com/" }) {
+			Err(TlsFailed({ host: "example.com", reason: UnknownIssuer, .. })) => Bool.True
+			_ => Bool.False
+		},
+	)
+	check!(
+		"a bad URL is BadUrl, and nothing is dialed",
+		match Client.connect!(fake_ops, dial_never!, { url: "http://example.com/" }) {
+			Err(BadUrl(_)) => Bool.True
+			_ => Bool.False
+		},
+	)
+	check!(
+		"open! with a bad URL is BadUrl",
+		match Client.open!(fake_ops, { chunks: [], written: [] }, { url: "ws://user@example.com/" }) {
+			Err(BadUrl(_)) => Bool.True
+			_ => Bool.False
+		},
+	)
 	Ok({})
 }

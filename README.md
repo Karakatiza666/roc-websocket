@@ -19,7 +19,9 @@ WebSocket (RFC 6455) for Roc, independent of any platform.
   (`Handshake`, `Sha1`, `Base64`), and a state machine that assembles fragments,
   answers pings and runs the closing handshake (`Protocol`).
 - **A client over bytes** (`Client`) for platforms where Roc owns the TCP
-  connection. The platform adapter supplies a byte stream and randomness.
+  connection. The platform adapter supplies a byte stream, randomness, and
+  a `dial!` that opens the stream, plain for `ws://` or over TLS for
+  `wss://`.
 - **A server over bytes** (`Server`) for platforms where Roc accepts TCP
   connections itself. The platform adapter supplies a byte stream; no
   randomness.
@@ -107,7 +109,8 @@ ended, `Closing` from a field that sends when this endpoint can no longer send
 and the closure is not known to it yet (the closing handshake is under way, or
 the platform gives the closure only to `receive!` or `on_close!`). `e` holds the platform's tags and the tags a feature
 adds (`InvalidClose(Str)`, `ControlTooLong(U64)`, `BadFrame(Str)`,
-`Refused(Str)`, ...). One adapter uses one `e` for all its fields. In each alias
+`Refused(Str)`, `BadUrl(Str)`, `Unsupported(Str)`, `TlsFailed(Ws.TlsFailure)`,
+`BadPem(Str)`, ...). One adapter uses one `e` for all its fields. In each alias
 `c` is the connection and `r` the rest of the record. By convention a module's
 `Errors` is its row `e` and its `Error` the whole union (`Client.Errors(e)`,
 `Client.Error(e)`).
@@ -124,7 +127,7 @@ adds (`InvalidClose(Str)`, `ControlTooLong(U64)`, `BadFrame(Str)`,
 | `AutoResponse(c, e, r)` | a fixed text reply the runtime sends by itself; `c` is its scope (a connection or a whole server) |
 | `Persist(c, e, r)` | per-connection state that survives the server leaving memory |
 | `Topics(c, e, r)` | `subscribe!`, `unsubscribe!`, `publish!` |
-| `Connect(c, e, r)` | `connect!(request)` opens a client connection: `Opened(c)`, whose `extensions` are `Reported(list)` or `NotReported` |
+| `Connect(c, e, r)` | `connect!(request)` opens a client connection, `ws://` or `wss://` (TLS settings in `request.tls`): `Opened(c)`, whose `extensions` are `Reported(list)` or `NotReported` |
 | `Accept(q, p, c, e, r)` | accept an upgrade: `{ response : p, opened }`, `p` the 101 response a request handler returns to its runtime, or `{}` |
 | `Handlers(s, c, e)` | push-model callbacks with state `s` |
 | `Bytes(b, e, r)`, `Random(b, e, r)` | what the pure client needs from a platform |
@@ -133,14 +136,60 @@ Pre-composed: `Basic(c, e)`, `Raw(c, e)` (core, ping, pong, frames), `Timed(c, e
 `Push(c, e)`, `Transport(b, e)`, and `Client.Ops(b, e)` (`Raw` and `Poll`),
 `Client.Transport(b, e)`, `Client.Error(e)`, with the same three for `Server`.
 
+### TLS (`wss://`)
+
+A `wss://` URL opens the connection over TLS. `tls` in `Ws.ConnectRequest`
+chooses which server certificates are accepted; omit it for the platform's
+default roots. The server name (SNI, and the name the certificate must match)
+is the host of the URL. A `ws://` URL ignores `tls`.
+
+```roc
+ca = ... # the PEM bytes of a private certificate authority
+opened = (adapter.connect!)({ url: "wss://ws.internal/feed", tls: { trust: AddPem(ca) } })?
+```
+
+| `trust` | Accepts |
+| --- | --- |
+| `Default` (also when omitted) | certificates that chain to the platform's roots |
+| `AddPem(bytes)` | those, and every `CERTIFICATE` in the PEM bytes |
+| `DangerAcceptInvalidCerts` | any certificate: development against a self-signed server only |
+
+| Error | When |
+| --- | --- |
+| `BadUrl(Str)` | the URL is not a valid `ws://` or `wss://` URL |
+| `Unsupported(Str)` | the adapter cannot do it: `wss://` on a platform with no TLS, or a `trust` the runtime cannot apply. Nothing was sent; the adapter never falls back to another setting |
+| `TlsFailed({ host, reason, detail })` | the TLS handshake failed; `reason` is `UnknownIssuer`, `Expired`, `NameMismatch` or `Other`; `detail` is for display only |
+| `BadPem(Str)` | the bytes of `AddPem` hold no usable certificate |
+
+What each adapter supports is in its README. TLS on the server side is the
+platform's: a server adapter gets a byte stream (or the runtime's socket)
+after TLS, so nothing in this package changes for `wss://` servers.
+
 ### Writing an adapter over bytes
 
-Give `Client.open!` a `Client.Transport(b, e)` record and a link value `b`:
-`write_bytes!`, `read_up_to!` (`Data(bytes)`, `End`, or `TimedOut` for a
-platform deadline that consumed nothing) and `random_bytes!`. Connect the
-stream (and do TLS for `wss://`) before calling it. `conn.link()` gives the
-link value back and `conn.map_link(change)` changes it between calls (a read
-timeout for one call, for example) without touching the protocol state.
+Give `Client.connect!` a `Client.Transport(b, e)` record, a `dial!`
+function and the request. The transport has `write_bytes!`, `read_up_to!`
+(`Data(bytes)`, `End`, or `TimedOut` for a platform deadline that consumed
+nothing) and `random_bytes!`. `dial!` gets a `Client.Endpoint`,
+`{ host, port, tls : [Plain, Tls({ trust })] }`, and gives the link value `b`
+of a stream it opened: plain for `Plain`, TLS with that trust and with `host`
+as the server name for `Tls`. It gives `Unsupported` for what the platform
+cannot do (never a weaker setting), `TlsFailed` for a failed handshake and
+`BadPem` for unusable PEM bytes. `Client.connect!` parses the URL (a bad one
+is `BadUrl`, with no dial), calls `dial!`, then does the handshake.
+
+```roc
+connect_with! = |request, options|
+	Client.connect!(transport, |endpoint| dial!(endpoint, options), request)
+```
+
+`examples/client_dial.roc` is such an adapter over a scripted link, for a
+platform with plain streams only.
+
+`Client.open!` does the handshake over a link that is open already.
+`conn.link()` gives the link value back and `conn.map_link(change)` changes
+it between calls (a read timeout for one call, for example) without touching
+the protocol state.
 
 ### A server over bytes
 
@@ -208,6 +257,9 @@ and `Ws.drive!` over a scripted link.
 
 ## Limits
 
+- TLS is the adapter's: the package has no TLS of its own. A client
+  certificate, another server name than the URL's host, and pinning are not
+  in `Ws.TlsOptions`.
 - No extensions: `permessage-deflate` is never offered, and a server that picks
   one is refused.
 - The server answers one connection per `accept!`; serving several at once
@@ -233,12 +285,14 @@ ROC=/path/to/roc scripts/bundle.sh 0.0.7  # dist/<hash>.tar.zst and its release 
 ROC=/path/to/roc scripts/test_bundle.sh   # the examples and tests against the bundle
 ```
 
-133 `expect`s in `src/`: RFC 6455 vectors (the handshake key, the section 5.7
-frames, fragmentation, close codes), RFC 4648 Base64 vectors, SHA-1 vectors, and
-the protocol state machine. `tests/client.roc` runs the client over a scripted
-link (28 checks: leftover bytes, a deadline inside a frame, `poll!`, the closing
-handshake and `Closing`, the held echo, `max_message`, generic code over a
-closed record, `messages`, `drive!`, `close_and_wait!`, refusals).
+142 `expect`s in `src/`: RFC 6455 vectors (the handshake key, the section 5.7
+frames, fragmentation, close codes), RFC 4648 Base64 vectors, SHA-1 vectors,
+the protocol state machine, and `Client.endpoint` (schemes, ports, IPv6,
+`tls`). `tests/client.roc` runs the client over a scripted link (35 checks:
+leftover bytes, a deadline inside a frame, `poll!`, the closing handshake and
+`Closing`, the held echo, `max_message`, generic code over a closed record,
+`messages`, `drive!`, `close_and_wait!`, refusals, `connect!` with plain and
+TLS endpoints and the errors of `dial!`).
 `tests/server.roc` runs the server (64 checks: a request split across reads, the
 bounded read and 431, bad upgrades, refusals with any final status, the
 subprotocol choice in the server's order, extensions declined, unmasked client
@@ -247,6 +301,20 @@ frames failing with 1002, Ping and Pong, a close by either side, the held echo,
 in memory.
 
 ## Changes
+
+### 0.0.8
+
+TLS (`wss://`) for clients. Breaking for adapters over bytes and for code that
+matches `Refused` on a bad URL. `DESIGN.md` section 0.15 has the reasons.
+
+| Change | Detail |
+| --- | --- |
+| `Ws.ConnectRequest.tls` | New optional field, `Ws.TlsOptions` (`{ trust ?: Ws.Trust }`). `Ws.Trust` is `[Default, AddPem(List(U8)), DangerAcceptInvalidCerts]`. |
+| `Ws.TlsFailure` | New: `{ host, reason : [UnknownIssuer, Expired, NameMismatch, Other], detail }`, the payload of `TlsFailed`. |
+| `Client.connect!` | New: `Client.connect!(transport, dial!, request)` parses the URL, calls the adapter's `dial!` with a `Client.Endpoint`, then does the handshake. Adapters use it in place of their own URL parsing and `Client.open!`. |
+| `Client.Endpoint`, `Client.endpoint` | New: `{ host, port, tls : [Plain, Tls({ trust })] }`, the host without IPv6 brackets and the trust resolved; `Client.endpoint(request)` computes it. |
+| `Client.Errors` | Adds `BadUrl(Str)`, `Unsupported(Str)`, `TlsFailed(Ws.TlsFailure)`, `BadPem(Str)`. An adapter row must not hold these tags. |
+| `Client.open!` | A bad URL is `BadUrl` (was `Refused`). It no longer says the adapter connects first: use `Client.connect!`. |
 
 ### 0.0.7
 

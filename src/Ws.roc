@@ -25,7 +25,18 @@ import Frame
 ## - `ControlTooLong(U64)`: a Ping or Pong payload over 125 bytes.
 ## - `BadFrame(Str)`: `send_frame!` got a frame that breaks RFC 6455.
 ## - `TooLarge(U64)`: a value over a platform limit.
-## - `Refused(Str)`, `NotUpgrade(Str)`: opening a connection failed.
+## - `Refused(Str)`: the server did not accept the upgrade (a status other
+##   than 101, a bad handshake response, or the stream ending during it).
+## - `NotUpgrade(Str)`: a server got a request that is not a valid upgrade.
+## - `BadUrl(Str)`: `connect!` got a URL that is not a valid `ws://` or
+##   `wss://` URL.
+## - `Unsupported(Str)`: the adapter cannot do what the request asks, such as
+##   `wss://` on a platform with no TLS, or a `tls.trust` that the runtime
+##   cannot apply. Nothing was sent.
+## - `TlsFailed(Ws.TlsFailure)`: the TLS handshake of a `wss://` connection
+##   failed (an untrusted or expired certificate, a name that does not match).
+## - `BadPem(Str)`: the PEM bytes of `AddPem` hold no usable certificate.
+##   Nothing was sent.
 ## An outcome that is not a failure is in the `Ok` side (`TimedOut`, `Nothing`).
 ##
 ## Naming: a module's `Errors` is its row of extra tags (the `e` it passes to
@@ -47,14 +58,53 @@ Ws :: [].{
 	## failing the connection after a protocol error), or the transport.
 	Closure : { code : U16, reason : Str, clean : Bool, by : [Peer, Us, Transport] }
 
-	## A request to open a client connection. `protocols` are the
-	## subprotocols offered in order (default none), `headers` extra request
-	## headers (default none), `max_message` the largest message accepted, in
-	## bytes. With no `max_message` the adapter's own limit applies (16 MiB
-	## over bytes, `Client.default_max_message`). A bigger message fails the
-	## connection with 1009: `receive!` gives
-	## `Closed({ code: 1009, by: Us, clean: Bool.False, .. })`.
-	ConnectRequest : { url : Str, protocols ?: List(Str), headers ?: List((Str, Str)), max_message ?: U64 }
+	## A request to open a client connection. `url` is `ws://` (plain) or
+	## `wss://` (TLS). `protocols` are the subprotocols offered in order
+	## (default none), `headers` extra request headers (default none),
+	## `max_message` the largest message accepted, in bytes. With no
+	## `max_message` the adapter's own limit applies (16 MiB over bytes,
+	## `Client.default_max_message`). A bigger message fails the connection
+	## with 1009: `receive!` gives
+	## `Closed({ code: 1009, by: Us, clean: Bool.False, .. })`. `tls` is the
+	## TLS settings of a `wss://` URL (default `{}`); a `ws://` URL ignores it.
+	##
+	## ```roc
+	## { url: "wss://example.com/chat", protocols: ["chat"], tls: { trust: AddPem(ca_pem) } }
+	## ```
+	ConnectRequest : { url : Str, protocols ?: List(Str), headers ?: List((Str, Str)), max_message ?: U64, tls ?: Ws.TlsOptions }
+
+	## The TLS settings of a `wss://` connection. `trust` chooses the server
+	## certificates that are accepted (default `Default`). The server name
+	## (SNI and the name the certificate must match) is always the host of
+	## the URL.
+	TlsOptions : { trust ?: Ws.Trust }
+
+	## Which server certificates a TLS client accepts.
+	##
+	## - `Default`: the platform's own trust roots (on basic-cli the bundled
+	##   WebPKI roots, in a Worker the runtime's).
+	## - `AddPem(bytes)`: the default roots and every `CERTIFICATE` in the
+	##   PEM bytes, such as a private certificate authority. Bytes with no
+	##   certificate are `BadPem`.
+	## - `DangerAcceptInvalidCerts`: any certificate, for any name, expired or
+	##   not. The connection is encrypted, but anyone on the network path can
+	##   read and change it. Only for development against a self-signed
+	##   server.
+	##
+	## An adapter that cannot apply a setting gives `Unsupported` and sends
+	## nothing. It never falls back to another setting.
+	Trust : [Default, AddPem(List(U8)), DangerAcceptInvalidCerts]
+
+	## Why a TLS handshake failed, carried as `TlsFailed(failure)`: `host` is
+	## the server name, `reason` the cause to match on, and `detail` the TLS
+	## library's text, for diagnostics only (its words may change).
+	##
+	## - `UnknownIssuer`: the certificate does not chain to a trusted root.
+	## - `Expired`: the certificate, or one it chains to, has expired.
+	## - `NameMismatch`: the certificate is not valid for the host.
+	## - `Other`: any other failure (no common protocol version, an alert from
+	##   the server, the server closing the connection during the handshake).
+	TlsFailure : { host : Str, reason : [UnknownIssuer, Expired, NameMismatch, Other], detail : Str }
 
 	## An open connection `conn`, with what the handshake settled: the chosen
 	## subprotocol (`""` for none) and the extensions, `Reported(list)` (an
@@ -145,8 +195,12 @@ Ws :: [].{
 	## (publish/subscribe).
 	Topics(c, e, r) : { subscribe! : c, Str => Try(c, Ws.Error(e)), unsubscribe! : c, Str => Try(c, Ws.Error(e)), publish! : c, Str, Ws.Message => Try(c, Ws.Error(e)), ..r }
 
-	## Open a client connection `c`. A server that refuses the upgrade is
-	## `Refused(Str)` in `e`.
+	## Open a client connection `c`: `ws://` plain, `wss://` over TLS with
+	## `request.tls`. Failures are tags of `e`: `BadUrl(Str)`,
+	## `Unsupported(Str)` (what the adapter cannot do, such as `wss://` with
+	## no TLS, or a `trust` it cannot apply), `TlsFailed(Ws.TlsFailure)`,
+	## `BadPem(Str)`, and `Refused(Str)` for a server that refuses the
+	## upgrade.
 	Connect(c, e, r) : { connect! : Ws.ConnectRequest => Try(Ws.Opened(c), Ws.Error(e)), ..r }
 
 	## Accept an upgrade of an incoming request `q` into a server connection

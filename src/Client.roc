@@ -5,18 +5,23 @@ import Protocol
 import Session
 
 ## A WebSocket client over a byte stream, for platforms where Roc owns the
-## wire (TCP). The platform adapter connects the stream and gives
-## `Client.open!` its `Client.Transport` operations and link value `b`; the
-## client does the handshake, framing, masking, fragment assembly, Ping
-## replies and the closing handshake.
+## wire (TCP). The platform adapter gives `Client.connect!` its
+## `Client.Transport` operations and a `dial!` that opens the stream to a
+## `Client.Endpoint`, plain or over TLS; the client reads the URL, calls
+## `dial!`, and does the handshake, framing, masking, fragment assembly, Ping
+## replies and the closing handshake. `Client.open!` does the same over a
+## stream that is open already.
 ##
 ## A `Client.Conn` is a value: each call returns the updated connection, which
 ## keeps the bytes read past the current frame, a half-received message, the
 ## messages of one read not yet delivered, and a pending close.
 Client :: [].{
 
-	## The tags the client adds to the platform's row `e`.
-	Errors(e) : [Refused(Str), InvalidClose(Str), ControlTooLong(U64), BadFrame(Str), ..e]
+	## The tags the client adds to the platform's row `e` (their meaning is
+	## in `Ws`). `BadUrl` comes from the client; `Unsupported`, `TlsFailed`
+	## and `BadPem` from the adapter's `dial!`; the others from the
+	## handshake and the connection.
+	Errors(e) : [BadUrl(Str), Unsupported(Str), TlsFailed(Ws.TlsFailure), BadPem(Str), Refused(Str), InvalidClose(Str), ControlTooLong(U64), BadFrame(Str), ..e]
 
 	## Every error of a client call: `Closed`, `Closing` and `Client.Errors(e)`.
 	Error(e) : Ws.Error(Client.Errors(e))
@@ -25,12 +30,19 @@ Client :: [].{
 	## value `b`, whose errors are the platform's row with the client's tags.
 	Transport(b, e) : Ws.Transport(b, Client.Errors(e))
 
+	## Where `dial!` connects, from the URL and `tls` of a `Ws.ConnectRequest`.
+	## `host` is a name or an IP address, an IPv6 address without brackets.
+	## For `Tls`, `host` is also the server name: the adapter sends it as SNI
+	## (unless it is an IP address) and checks the certificate against it.
+	## `trust` is resolved (`Default` when the request gives none).
+	Endpoint : { host : Str, port : U16, tls : [Plain, Tls({ trust : Ws.Trust })] }
+
 	## The operations of a client connection as a record, for code generic
 	## over features: the core, ping, pong, frames and poll.
 	Ops(b, e) : Ws.Core(Client.Conn(b, e), Client.Errors(e), Ws.Ping(Client.Conn(b, e), Client.Errors(e), Ws.Pong(Client.Conn(b, e), Client.Errors(e), Ws.Frames(Client.Conn(b, e), Client.Errors(e), Ws.Poll(Client.Conn(b, e), Client.Errors(e), {})))))
 
 	## An open client connection over the link value `b`, from `Client.open!`.
-	Conn(b, e) :: { session : Session(b, [Refused(Str), ..e]) }.{
+	Conn(b, e) :: { session : Session(b, [BadUrl(Str), Unsupported(Str), TlsFailed(Ws.TlsFailure), BadPem(Str), Refused(Str), ..e]) }.{
 
 		## The link value as the last call left it, for an adapter that needs
 		## its stream back (to close it, for example).
@@ -125,14 +137,52 @@ Client :: [].{
 		poll!: |c| c.poll!(),
 	}
 
-	## Do the opening handshake over a connected link and return the
-	## connection. `request.url` gives the `Host` header and the resource; the
-	## adapter has already connected to its host and port (and done TLS for
-	## `wss://`). A refused upgrade, the stream ending during it, or no answer
+	## Where a request connects: the host and port of its URL, and for
+	## `wss://` TLS with the request's `trust`. A URL that is not `ws://` or
+	## `wss://`, has a fragment, user info or a bad port is `BadUrl`.
+	##
+	## ```roc
+	## expect Client.endpoint({ url: "wss://[::1]/chat" }) == Ok({ host: "::1", port: 443, tls: Tls({ trust: Default }) })
+	## ```
+	endpoint : Ws.ConnectRequest -> Try(Client.Endpoint, [BadUrl(Str)])
+	endpoint = |request| {
+		url = Handshake.parse_url(request.url)?
+		host = if (url.host.starts_with("[")) url.host.drop_prefix("[").drop_suffix("]") else url.host
+		tls =
+			if url.secure {
+				options = request.?tls ?? {}
+				Tls({ trust: options.?trust ?? Default })
+			} else {
+				Plain
+			}
+		Ok({ host, port: url.port, tls })
+	}
+
+	## Open a connection: `Client.endpoint` of the request, `dial!` to it,
+	## then `Client.open!` over the link that `dial!` gives. `dial!` is the
+	## adapter's: it opens the byte stream, plain or over TLS, and gives the
+	## link value. It reports a TLS setting it cannot apply (or TLS it does
+	## not have) as `Unsupported`, a failed TLS handshake as `TlsFailed`,
+	## unusable PEM bytes as `BadPem`, and other failures as tags of `e`.
+	##
+	## ```roc
+	## opened = Client.connect!(transport, |endpoint| dial!(endpoint, options), request)?
+	## ```
+	connect! : Client.Transport(b, e), (Client.Endpoint => Try(b, Client.Error(e))), Ws.ConnectRequest => Try(Ws.Opened(Client.Conn(b, e)), Client.Error(e))
+	connect! = |transport, dial!, request| {
+		target = Client.endpoint(request)?
+		link = dial!(target)?
+		Client.open!(transport, link, request)
+	}
+
+	## Do the opening handshake over a link that is connected already (TLS
+	## done for `wss://`) and return the connection. `request.url` gives the
+	## `Host` header and the resource; `request.tls` is not used. A bad URL is
+	## `BadUrl`. A refused upgrade, the stream ending during it, or no answer
 	## before the platform's read deadline is `Refused`.
 	open! : Client.Transport(b, e), b, Ws.ConnectRequest => Try(Ws.Opened(Client.Conn(b, e)), Client.Error(e))
 	open! = |transport, link0, request| {
-		url = Handshake.parse_url(request.url).map_err(|BadUrl(why)| Refused(why))?
+		url = Handshake.parse_url(request.url)?
 		max_message = request.?max_message ?? Client.default_max_message
 		(link1, key) = (transport.random_bytes!)(link0, 16)?
 		client_request = {
@@ -195,3 +245,15 @@ read_head! = |transport, link| {
 		}
 	}
 }
+
+# Client.endpoint: the URL and `tls` of a request, resolved for `dial!`.
+expect Client.endpoint({ url: "ws://example.com/chat" }) == Ok({ host: "example.com", port: 80, tls: Plain })
+expect Client.endpoint({ url: "wss://example.com/chat" }) == Ok({ host: "example.com", port: 443, tls: Tls({ trust: Default }) })
+expect Client.endpoint({ url: "WSS://example.com:8443/", tls: {} }) == Ok({ host: "example.com", port: 8443, tls: Tls({ trust: Default }) })
+expect Client.endpoint({ url: "wss://example.com/", tls: { trust: AddPem([1, 2]) } }) == Ok({ host: "example.com", port: 443, tls: Tls({ trust: AddPem([1, 2]) }) })
+expect Client.endpoint({ url: "wss://10.0.0.1/", tls: { trust: DangerAcceptInvalidCerts } }) == Ok({ host: "10.0.0.1", port: 443, tls: Tls({ trust: DangerAcceptInvalidCerts }) })
+expect Client.endpoint({ url: "wss://[::1]:9001/x" }) == Ok({ host: "::1", port: 9001, tls: Tls({ trust: Default }) })
+# A ws:// URL ignores `tls`: there is no TLS to apply it to.
+expect Client.endpoint({ url: "ws://example.com/", tls: { trust: DangerAcceptInvalidCerts } }) == Ok({ host: "example.com", port: 80, tls: Plain })
+expect Client.endpoint({ url: "https://example.com/" }) == Err(BadUrl("the scheme is not ws:// or wss://: https://example.com/"))
+expect Client.endpoint({ url: "wss://example.com/#top" }) == Err(BadUrl("a WebSocket URL has no fragment: wss://example.com/#top"))
