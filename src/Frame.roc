@@ -204,12 +204,12 @@ from_big_endian = |bytes| bytes.fold(0, |acc, b| acc.shl_wrap(8).bitwise_or(b.to
 hello : List(U8)
 hello = "Hello".to_utf8()
 
-key : List(U8)
-key = [0x37, 0xfa, 0x21, 0x3d]
+test_key : List(U8)
+test_key = [0x37, 0xfa, 0x21, 0x3d]
 
 # RFC 6455 section 5.7 examples.
 expect Frame.encode(Frame.text("Hello"), Unmasked) == Ok([0x81, 0x05, 0x48, 0x65, 0x6c, 0x6c, 0x6f])
-expect Frame.encode(Frame.text("Hello"), Masked(key)) == Ok([0x81, 0x85, 0x37, 0xfa, 0x21, 0x3d, 0x7f, 0x9f, 0x4d, 0x51, 0x58])
+expect Frame.encode(Frame.text("Hello"), Masked(test_key)) == Ok([0x81, 0x85, 0x37, 0xfa, 0x21, 0x3d, 0x7f, 0x9f, 0x4d, 0x51, 0x58])
 expect Frame.decode([0x81, 0x85, 0x37, 0xfa, 0x21, 0x3d, 0x7f, 0x9f, 0x4d, 0x51, 0x58], ExpectMasked) == Ok({ frame: Frame.text("Hello"), rest: [] })
 expect Frame.decode([0x81, 0x05, 0x48, 0x65, 0x6c, 0x6c, 0x6f, 0x99], ExpectUnmasked) == Ok({ frame: Frame.text("Hello"), rest: [0x99] })
 # A fragmented unmasked text message: "Hel" then "lo".
@@ -219,12 +219,12 @@ expect Frame.fragments(Text("Hello"), 3) == [{ fin: Bool.False, opcode: Text, pa
 expect Frame.fragments(Binary([]), 3) == [Frame.binary([])]
 # Unmasked ping with "Hello", and the masked pong reply.
 expect Frame.encode(Frame.ping(hello), Unmasked) == Ok([0x89, 0x05, 0x48, 0x65, 0x6c, 0x6c, 0x6f])
-expect Frame.encode(Frame.pong(hello), Masked(key)) == Ok([0x8a, 0x85, 0x37, 0xfa, 0x21, 0x3d, 0x7f, 0x9f, 0x4d, 0x51, 0x58])
+expect Frame.encode(Frame.pong(hello), Masked(test_key)) == Ok([0x8a, 0x85, 0x37, 0xfa, 0x21, 0x3d, 0x7f, 0x9f, 0x4d, 0x51, 0x58])
 # 256 bytes and 65536 bytes binary messages in a single unmasked frame.
 expect Frame.encode(Frame.binary(List.repeat(0, 256)), Unmasked).map_ok(|b| b.take_first(4)) == Ok([0x82, 0x7E, 0x01, 0x00])
 expect Frame.encode(Frame.binary(List.repeat(0, 65536)), Unmasked).map_ok(|b| b.take_first(10)) == Ok([0x82, 0x7F, 0, 0, 0, 0, 0, 1, 0, 0])
 expect Frame.decode(Frame.encode(Frame.binary(List.repeat(7, 65536)), Unmasked) ?? [], ExpectUnmasked).map_ok(|d| d.frame.payload.len()) == Ok(65536)
-expect Frame.decode(Frame.encode(Frame.binary(List.repeat(7, 300)), Masked(key)) ?? [], ExpectMasked) == Ok({ frame: Frame.binary(List.repeat(7, 300)), rest: [] })
+expect Frame.decode(Frame.encode(Frame.binary(List.repeat(7, 300)), Masked(test_key)) ?? [], ExpectMasked) == Ok({ frame: Frame.binary(List.repeat(7, 300)), rest: [] })
 # Incomplete input says how much the frame needs.
 expect Frame.decode([], ExpectUnmasked) == Err(Incomplete(2))
 expect Frame.decode([0x82, 0x7E], ExpectUnmasked) == Err(Incomplete(4))
