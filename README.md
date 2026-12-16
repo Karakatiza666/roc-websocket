@@ -39,7 +39,7 @@ Add the package to the header with its release URL. The release notes of each
 ```roc
 app [...] {
 	pf: platform "...",
-	ws: "https://github.com/Karakatiza666/roc-websocket/releases/download/0.0.8/7c51Mq2B72T3iDhMbEXPgEso3r7AG2XRwLRm6CqDwqWq.tar.zst",
+	ws: "https://github.com/Karakatiza666/roc-websocket/releases/download/0.0.9/6x7K92Jb2rHE9oVei1DSqTwfjNm9UBwzF2ewEkpBKH62.tar.zst",
 }
 
 import ws.Ws
