@@ -281,7 +281,7 @@ and `Ws.drive!` over a scripted link.
 
 ```sh
 ROC=/path/to/roc scripts/all_tests.sh   # fmt, check, expects, examples, tests/, docs
-ROC=/path/to/roc scripts/bundle.sh 0.0.8  # dist/<hash>.tar.zst and its release URL
+ROC=/path/to/roc scripts/bundle.sh 0.0.9  # dist/<hash>.tar.zst and its release URL
 ROC=/path/to/roc scripts/test_bundle.sh   # the examples and tests against the bundle
 ```
 
@@ -301,6 +301,15 @@ frames failing with 1002, Ping and Pong, a close by either side, the held echo,
 in memory.
 
 ## Changes
+
+### 0.0.9
+
+No type or call changes. The package now builds on Roc `nightly-2026-12-16-0107675` with no warnings.
+
+| Change | Detail |
+| --- | --- |
+| Roc nightly | Pinned to `nightly-2026-12-16-0107675`. This nightly reports a parameter or a pattern that shadows a top-level name as a duplicate definition warning, and `roc` then exits 2. |
+| Names | In `Frame`, the test constant `key` is now `test_key`. It is private to the tests. |
 
 ### 0.0.8
 

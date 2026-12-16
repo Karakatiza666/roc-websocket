@@ -1,6 +1,6 @@
 # roc-websocket: design and platform analysis
 
-Status: version 0.0.8 is implemented in `src/` (shared types, pure core, byte-level
+Status: version 0.0.9 is implemented in `src/` (shared types, pure core, byte-level
 client, and the byte-level server driver of 0.13; the API changes of 0.0.5 are
 0.14, TLS for clients in 0.0.8 is 0.15), with adapters in the sibling repos `roc-basic-webserver-websocket`,
 `roc-basic-cli-websocket` and `roc-cloudflare-workers-websocket`. Section 0 lists what the implementation settled or
